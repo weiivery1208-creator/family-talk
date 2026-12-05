@@ -211,9 +211,28 @@
 <script>
 (() => {
   const PKT_MAGIC0 = 0xF5, PKT_MAGIC1 = 0xA9;
-  const PKT_HELLO = 1, PKT_DAD_MSG = 5, PKT_MSG_ACK = 6, PKT_VOICE = 7;
+  const PKT_HELLO = 1, PKT_DAD_MSG = 5, PKT_MSG_ACK = 6, PKT_VOICE = 7, PKT_VOICE_ULAW = 8;
   const MY_ROLE = 0, MY_NAME = "DAD";
   const STORAGE_KEY = "familytalk_dad_cfg_v1";
+
+  function ulawEncode(sample) {
+    const sign = sample < 0 ? 0x80 : 0x00;
+    let mag = sample < 0 ? -sample : sample;
+    if (mag > 32635) mag = 32635;
+    mag += 132;
+    let exp = 7;
+    for (let mask = 0x4000; (mag & mask) === 0 && exp > 0; exp--, mask >>= 1) {}
+    const mant = (mag >> (exp + 3)) & 0x0F;
+    return (~(sign | (exp << 4) | mant)) & 0xFF;
+  }
+  function ulawDecode(u) {
+    u = (~u) & 0xFF;
+    const sign = u & 0x80;
+    const exp = (u >> 4) & 0x07;
+    const mant = u & 0x0F;
+    const mag = (((mant << 3) + 132) << exp) - 132;
+    return sign ? -mag : mag;
+  }
 
   let cfg = { host: "", port: 8884, user: "", pass: "", room: "family01" };
   let client = null;
@@ -411,15 +430,22 @@
       btn.className = "ack-btn"; btn.textContent = "OK!";
       btn.onclick = () => { sendAck(mid); btn.textContent = "Sent ✓"; btn.disabled = true; };
       addFeedItem(`TEXT FROM ${sender}`, text, btn);
-    } else if (type === PKT_VOICE && buf.length >= 12 + 32) {
+    } else if ((type === PKT_VOICE || type === PKT_VOICE_ULAW) && buf.length >= 12 + 32) {
       const sr = buf[3];
       if (sr === MY_ROLE) return;
       if (sr === 1 || sr === 2) { peers[sr] = Date.now(); updatePeerPills(); }
       const name = readAscii(buf, 4, 8) || (sr === 1 ? "ETHAN" : "EVAN");
-      const nSamp = (buf.length - 12) >> 1;
-      const s16 = new Int16Array(nSamp);
-      const dv = new DataView(buf.buffer, buf.byteOffset + 12, nSamp * 2);
-      for (let i = 0; i < nSamp; i++) s16[i] = dv.getInt16(i * 2, true);
+      let s16;
+      if (type === PKT_VOICE_ULAW) {
+        const nSamp = buf.length - 12;
+        s16 = new Int16Array(nSamp);
+        for (let i = 0; i < nSamp; i++) s16[i] = ulawDecode(buf[12 + i]);
+      } else {
+        const nSamp = (buf.length - 12) >> 1;
+        s16 = new Int16Array(nSamp);
+        const dv = new DataView(buf.buffer, buf.byteOffset + 12, nSamp * 2);
+        for (let i = 0; i < nSamp; i++) s16[i] = dv.getInt16(i * 2, true);
+      }
 
       if (!rxStreams[sr]) rxStreams[sr] = { name, chunks: [], timer: null };
       const st = rxStreams[sr];
@@ -559,29 +585,30 @@
     $("pttSub").textContent = `${(outLen / 16000).toFixed(1)}s HD voice`;
     $("pttHint").textContent = "Playing on Ethan & Evan's screens...";
 
-    // Stream 250ms (4000-sample / 8012-byte) PKT_VOICE chunks at 4 msg/s -> 100% delivery on EMQX!
-    const CHUNK = 4000;
+    // Stream 200ms (3200-sample / 3212-byte) G.711 u-law HD chunks at 5 msg/s -> 100% reliable!
+    const CHUNK = 3200;
     const nPkts = Math.ceil(outLen / CHUNK);
     const voxTopic = topic("vox");
     const t0 = performance.now();
+    let sentPkts = 0;
     for (let p = 0; p < nPkts; p++) {
       if (!client || !client.connected) break;
       const base = p * CHUNK;
       const count = Math.min(CHUNK, outLen - base);
-      const pkt = new Uint8Array(12 + count * 2);
-      pkt[0] = PKT_MAGIC0; pkt[1] = PKT_MAGIC1; pkt[2] = PKT_VOICE;
+      const pkt = new Uint8Array(12 + count);
+      pkt[0] = PKT_MAGIC0; pkt[1] = PKT_MAGIC1; pkt[2] = PKT_VOICE_ULAW;
       pkt[3] = MY_ROLE;
       writeAscii(pkt, 4, MY_NAME, 8);
-      const dv = new DataView(pkt.buffer);
-      for (let i = 0; i < count; i++) dv.setInt16(12 + i * 2, pcm16[base + i], true);
+      for (let i = 0; i < count; i++) pkt[12 + i] = ulawEncode(pcm16[base + i]);
       client.publish(voxTopic, pkt);
-      const nextT = t0 + (p + 1) * 245;
+      sentPkts++;
+      const nextT = t0 + (p + 1) * 195;
       const wait = nextT - performance.now();
       if (wait > 1) await new Promise(r => setTimeout(r, wait));
     }
     sending = false;
-    addFeedItem("🎙️ SENT VOICE TO KIDS", `${(outLen / 16000).toFixed(1)}s HD clip`);
-    resetPttUi("Voice sent! Tap to talk again.");
+    addFeedItem("🎙️ SENT VOICE TO KIDS", `${(outLen / 16000).toFixed(1)}s HD (${sentPkts}/${nPkts} chunks)`);
+    resetPttUi(`Sent ${sentPkts}/${nPkts} chunks ✓ Tap to talk again.`);
   }
 
   function resetPttUi(hint) {
@@ -625,6 +652,13 @@
       ensureAudio();
       sendTextMsg(parseInt($("selTarget").value, 10), b.dataset.t, parseInt(b.dataset.x, 10));
     };
+  });
+
+  document.addEventListener("visibilitychange", () => {
+    if (!document.hidden) {
+      if (audioCtx && audioCtx.state === "suspended") audioCtx.resume();
+      if (cfg.host && (!client || !client.connected)) connectMqtt();
+    }
   });
 
   loadCfg();
