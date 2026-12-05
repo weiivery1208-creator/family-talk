@@ -176,7 +176,10 @@
 
   <!-- Incoming Voice & Messages Inbox -->
   <div class="card">
-    <div class="card-title">Inbox (Voice &amp; Messages from Kids)</div>
+    <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:10px">
+      <div class="card-title" style="margin:0">Inbox (Saved on iPhone + Offline Voicemail)</div>
+      <button class="icon-btn" id="btnClearInbox" style="padding:4px 9px;font-size:11px">🗑️ Clear</button>
+    </div>
     <div class="feed" id="feed">
       <div class="empty">Waiting for Ethan or Evan...</div>
     </div>
@@ -387,6 +390,7 @@
       client.subscribe(topic("state"));
       client.subscribe(topic("evt"));
       client.subscribe(topic("vox"));
+      client.subscribe(topic("vm/#"));
       sendHello();
     });
     client.on("reconnect", () => setCloudState(false, "Cloud: Reconnecting..."));
@@ -394,7 +398,8 @@
     client.on("error", (err) => setCloudState(false, "Err: " + (err.message || "auth")));
     client.on("message", (t, payload) => {
       const u8 = new Uint8Array(payload.buffer, payload.byteOffset, payload.byteLength);
-      handlePacket(u8);
+      if (t.includes("/vm/")) handleVoicemailRetained(u8);
+      else handlePacket(u8);
     });
   }
 
@@ -534,20 +539,176 @@
     client.publish(topic("evt"), pkt);
   }
 
-  function addFeedItem(meta, body, actionEl = null) {
+  // ---- IndexedDB Permanent Archive (survives closing App & rebooting iPhone!) ----
+  let archiveDb = null;
+  let archiveItems = []; // newest first, up to 50 items
+
+  function openArchiveDb() {
+    return new Promise((resolve) => {
+      try {
+        const req = indexedDB.open("familytalk_db_v1", 1);
+        req.onupgradeneeded = () => {
+          const db = req.result;
+          if (!db.objectStoreNames.contains("items")) {
+            db.createObjectStore("items", { keyPath: "id" });
+          }
+        };
+        req.onsuccess = () => { archiveDb = req.result; resolve(archiveDb); };
+        req.onerror = () => resolve(null);
+      } catch (e) { resolve(null); }
+    });
+  }
+
+  function dbPutItem(item) {
+    if (!archiveDb) return;
+    try {
+      const tx = archiveDb.transaction("items", "readwrite");
+      tx.objectStore("items").put(item);
+    } catch (e) {}
+  }
+
+  function dbDeleteIds(ids) {
+    if (!archiveDb || !ids.length) return;
+    try {
+      const tx = archiveDb.transaction("items", "readwrite");
+      const st = tx.objectStore("items");
+      ids.forEach(id => st.delete(id));
+    } catch (e) {}
+  }
+
+  async function loadArchive() {
+    await openArchiveDb();
+    if (!archiveDb) return;
+    const tx = archiveDb.transaction("items", "readonly");
+    const req = tx.objectStore("items").getAll();
+    req.onsuccess = () => {
+      archiveItems = (req.result || []).sort((a, b) => b.ts - a.ts).slice(0, 50);
+      renderFeed();
+    };
+  }
+
+  function encodeWavBlob(pcm16) {
+    const buf = new ArrayBuffer(44 + pcm16.length * 2);
+    const v = new DataView(buf);
+    const w = (o, s) => { for (let i = 0; i < s.length; i++) v.setUint8(o + i, s.charCodeAt(i)); };
+    w(0, "RIFF"); v.setUint32(4, 36 + pcm16.length * 2, true); w(8, "WAVE");
+    w(12, "fmt "); v.setUint32(16, 16, true); v.setUint16(20, 1, true); v.setUint16(22, 1, true);
+    v.setUint32(24, 16000, true); v.setUint32(28, 32000, true); v.setUint16(32, 2, true); v.setUint16(34, 16, true);
+    w(36, "data"); v.setUint32(40, pcm16.length * 2, true);
+    for (let i = 0; i < pcm16.length; i++) v.setInt16(44 + i * 2, pcm16[i], true);
+    return new Blob([buf], { type: "audio/wav" });
+  }
+
+  function saveWavFile(name, ts, pcm16) {
+    const blob = encodeWavBlob(pcm16);
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement("a");
+    const d = new Date(ts);
+    const tag = `${d.getFullYear()}${String(d.getMonth()+1).padStart(2,"0")}${String(d.getDate()).padStart(2,"0")}_${String(d.getHours()).padStart(2,"0")}${String(d.getMinutes()).padStart(2,"0")}`;
+    a.href = url; a.download = `${name}_${tag}.wav`;
+    document.body.appendChild(a); a.click(); a.remove();
+    setTimeout(() => URL.revokeObjectURL(url), 4000);
+  }
+
+  function renderFeed() {
     const feed = $("feed");
-    const empty = feed.querySelector(".empty");
-    if (empty) empty.remove();
-    const div = document.createElement("div");
-    div.className = "item";
-    const t = new Date().toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" });
-    const left = document.createElement("div");
-    left.innerHTML = `<div class="item-meta">${meta} · ${t}</div><div class="item-body"></div>`;
-    left.querySelector(".item-body").textContent = body;
-    div.appendChild(left);
-    if (actionEl) div.appendChild(actionEl);
-    feed.prepend(div);
-    while (feed.children.length > 20) feed.lastElementChild.remove();
+    feed.innerHTML = "";
+    if (!archiveItems.length) {
+      feed.innerHTML = '<div class="empty">Waiting for Ethan or Evan...</div>';
+      return;
+    }
+    for (const it of archiveItems) {
+      const div = document.createElement("div");
+      div.className = "item";
+      const d = new Date(it.ts);
+      const t = `${d.getMonth()+1}/${d.getDate()} ${d.toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" })}`;
+      const left = document.createElement("div");
+      left.innerHTML = `<div class="item-meta"></div><div class="item-body"></div>`;
+      left.querySelector(".item-meta").textContent = `${it.meta} · ${t}`;
+      left.querySelector(".item-body").textContent = it.body;
+      div.appendChild(left);
+
+      if (it.kind === "voice" && it.ulaw) {
+        const box = document.createElement("div");
+        box.style.cssText = "display:flex;gap:6px;flex-shrink:0";
+        const u8 = new Uint8Array(it.ulaw);
+        const decodeClip = () => {
+          const s16 = new Int16Array(u8.length);
+          for (let i = 0; i < u8.length; i++) s16[i] = ulawDecode(u8[i]);
+          return s16;
+        };
+        const pbtn = document.createElement("button");
+        pbtn.className = "play-btn"; pbtn.textContent = "▶ Play";
+        pbtn.onclick = () => playInt16Clip(decodeClip());
+        const dbtn = document.createElement("button");
+        dbtn.className = "icon-btn"; dbtn.style.cssText = "padding:8px 9px;font-size:13px"; dbtn.textContent = "⬇️";
+        dbtn.title = "Save WAV";
+        dbtn.onclick = () => saveWavFile(it.sender || "KIDS", it.ts, decodeClip());
+        box.appendChild(pbtn); box.appendChild(dbtn);
+        div.appendChild(box);
+      } else if (it.kind === "text_in" && it.msgId && !it.acked) {
+        const abtn = document.createElement("button");
+        abtn.className = "ack-btn"; abtn.textContent = "OK!";
+        abtn.onclick = () => { sendAck(it.msgId); it.acked = true; dbPutItem(it); renderFeed(); };
+        div.appendChild(abtn);
+      }
+      feed.appendChild(div);
+    }
+  }
+
+  function pushArchiveItem(item) {
+    // Deduplicate by exact id OR same sender+kind within +/-8s (live vs offline retained vm/)
+    if (archiveItems.some(x => x.id === item.id ||
+      (x.kind === item.kind && x.senderRole === item.senderRole && Math.abs(x.ts - item.ts) < 8000 && x.senderRole > 0))) {
+      return false;
+    }
+    archiveItems.unshift(item);
+    archiveItems.sort((a, b) => b.ts - a.ts);
+    if (archiveItems.length > 50) {
+      const removed = archiveItems.splice(50);
+      dbDeleteIds(removed.map(x => x.id));
+    }
+    dbPutItem(item);
+    renderFeed();
+    return true;
+  }
+
+  function addFeedItem(meta, body, actionEl = null) {
+    pushArchiveItem({
+      id: "log-" + Date.now() + "-" + Math.random().toString(16).slice(2, 6),
+      ts: Date.now(), kind: "log", senderRole: 0, meta, body
+    });
+  }
+
+  function handleVoicemailRetained(buf) {
+    // Format from Mac voicemail_daemon.py: "VM01" + uint64_le ts_ms + role + kind(1=ulaw,2=text) + name[10] + payload
+    if (buf.length < 25) return;
+    if (buf[0] !== 0x56 || buf[1] !== 0x4D || buf[2] !== 0x30 || buf[3] !== 0x31) return;
+    const dv = new DataView(buf.buffer, buf.byteOffset, buf.byteLength);
+    const lo = dv.getUint32(4, true), hi = dv.getUint32(8, true);
+    const ts = hi * 4294967296 + lo;
+    const senderRole = buf[12];
+    const kind = buf[13];
+    const sender = readAscii(buf, 14, 10) || roleName(senderRole);
+    const payload = buf.slice(24);
+    if (kind === 1 && payload.length >= 1600) {
+      const dur = (payload.length / 16000).toFixed(1);
+      pushArchiveItem({
+        id: "vm-" + ts + "-" + senderRole,
+        ts, kind: "voice", senderRole, sender,
+        meta: `📬 VOICE FROM ${sender}`,
+        body: `${dur}s saved voicemail`,
+        ulaw: payload.buffer
+      });
+    } else if (kind === 2 && payload.length > 0) {
+      const text = new TextDecoder().decode(payload);
+      pushArchiveItem({
+        id: "vmt-" + ts + "-" + senderRole,
+        ts, kind: "text_in", senderRole, sender, acked: true,
+        meta: `📬 TEXT FROM ${sender}`,
+        body: text
+      });
+    }
   }
 
   function handlePacket(buf) {
@@ -599,10 +760,11 @@
       const mid = (buf[5] | (buf[6] << 8) | (buf[7] << 16) | (buf[8] << 24)) >>> 0;
       const sender = readAscii(buf, 10, 10) || (senderRole === 1 ? "ETHAN" : "EVAN");
       const text = readAscii(buf, 20, 63);
-      const btn = document.createElement("button");
-      btn.className = "ack-btn"; btn.textContent = "OK!";
-      btn.onclick = () => { sendAck(mid); btn.textContent = "Sent ✓"; btn.disabled = true; };
-      addFeedItem(`TEXT FROM ${sender}`, text, btn);
+      pushArchiveItem({
+        id: "txt-" + mid + "-" + senderRole,
+        ts: Date.now(), kind: "text_in", senderRole, sender, msgId: mid, acked: false,
+        meta: `TEXT FROM ${sender}`, body: text
+      });
     } else if ((type === PKT_VOICE || type === PKT_VOICE_ULAW) && buf.length >= 12 + 32) {
       const sr = buf[3];
       if (sr === MY_ROLE) return;
@@ -652,10 +814,16 @@
     delete rxStreams[sr];
 
     const dur = (total / 16000).toFixed(1);
-    const btn = document.createElement("button");
-    btn.className = "play-btn"; btn.textContent = "▶ Play";
-    btn.onclick = () => playInt16Clip(merged);
-    addFeedItem(`🎙️ VOICE FROM ${name}`, `${dur}s HD audio clip`, btn);
+    const ulaw = new Uint8Array(merged.length);
+    for (let i = 0; i < merged.length; i++) ulaw[i] = ulawEncode(merged[i]);
+    const ts = Date.now();
+    pushArchiveItem({
+      id: "vox-" + ts + "-" + sr,
+      ts, kind: "voice", senderRole: sr, sender: name,
+      meta: `🎙️ VOICE FROM ${name}`,
+      body: `${dur}s HD audio clip`,
+      ulaw: ulaw.buffer
+    });
     // Auto-play immediately if user already unlocked audio!
     try { if (audioCtx && audioCtx.state === "running") playInt16Clip(merged); } catch (e) {}
   }
@@ -957,7 +1125,16 @@
     }
   });
 
+  $("btnClearInbox").onclick = () => {
+    if (!confirm("Clear saved Inbox history on this iPhone?")) return;
+    const ids = archiveItems.map(x => x.id);
+    archiveItems = [];
+    dbDeleteIds(ids);
+    renderFeed();
+  };
+
   loadCfg();
+  loadArchive();
   connectMqtt();
 })();
 </script>
