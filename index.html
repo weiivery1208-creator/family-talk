@@ -153,7 +153,7 @@
 
   <!-- Text & XP Reward Composer -->
   <div class="card">
-    <div class="card-title">Send Text to ESP32 Screens (ASCII / English)</div>
+    <div class="card-title">Send Text to ESP32 Screens (中文 / English)</div>
     <div class="row">
       <select id="selTarget" style="flex:1.1">
         <option value="255">ALL (Ethan + Evan)</option>
@@ -168,14 +168,14 @@
       </select>
     </div>
     <div class="row">
-      <input id="inpText" maxlength="60" placeholder="e.g. HOMEWORK DONE? MISS YOU!">
+      <input id="inpText" maxlength="40" placeholder="例如：你好嗎？功課寫完了嗎？">
     </div>
     <button class="send-btn" id="btnSendText">Send to Screens</button>
     <div class="quick">
-      <button class="qbtn" data-t="HI BOYS! STUDY HARD!" data-x="15">Hi Boys (+15)</button>
-      <button class="qbtn" data-t="HOMEWORK DONE YET?" data-x="20">Homework? (+20)</button>
-      <button class="qbtn" data-t="ON MY WAY HOME!" data-x="15">Heading Home</button>
-      <button class="qbtn" data-t="GREAT JOB! +30 XP!" data-x="30">Great Job (+30)</button>
+      <button class="qbtn" data-t="你好嗎？爸爸想你們！" data-x="15">你好嗎 (+15)</button>
+      <button class="qbtn" data-t="功課寫完了嗎？" data-x="20">功課寫完沒 (+20)</button>
+      <button class="qbtn" data-t="爸爸快到家了！" data-x="15">快到家了</button>
+      <button class="qbtn" data-t="表現超棒！+30 XP！" data-x="30">超棒 (+30)</button>
     </div>
     <div class="ack-row" id="ackRow" style="display:none">
       <span>Read:</span>
@@ -211,7 +211,7 @@
 <script>
 (() => {
   const PKT_MAGIC0 = 0xF5, PKT_MAGIC1 = 0xA9;
-  const PKT_HELLO = 1, PKT_DAD_MSG = 5, PKT_MSG_ACK = 6, PKT_VOICE = 7, PKT_VOICE_ULAW = 8;
+  const PKT_HELLO = 1, PKT_DAD_MSG = 5, PKT_MSG_ACK = 6, PKT_VOICE = 7, PKT_VOICE_ULAW = 8, PKT_DAD_BMP = 9;
   const MY_ROLE = 0, MY_NAME = "DAD";
   const STORAGE_KEY = "familytalk_dad_cfg_v1";
 
@@ -360,26 +360,74 @@
   }
   setInterval(sendHello, 6000);
 
+  function renderTextToBitmap(text) {
+    const W = 416, H = 64;
+    const cv = document.createElement("canvas");
+    cv.width = W; cv.height = H;
+    const g = cv.getContext("2d");
+    g.fillStyle = "#000"; g.fillRect(0, 0, W, H);
+    g.fillStyle = "#fff"; g.textBaseline = "middle";
+    const fontFamily = "-apple-system, 'PingFang TC', 'Heiti TC', 'Noto Sans TC', sans-serif";
+    g.font = `700 34px ${fontFamily}`;
+    if (g.measureText(text).width <= W - 8) {
+      g.fillText(text, 2, H / 2 + 1);
+    } else {
+      g.font = `700 25px ${fontFamily}`;
+      const chars = Array.from(text);
+      let l1 = "", l2 = "";
+      for (const ch of chars) {
+        if (!l2 && g.measureText(l1 + ch).width <= W - 8) l1 += ch;
+        else l2 += ch;
+      }
+      g.fillText(l1, 2, 18);
+      if (l2) g.fillText(l2, 2, 48);
+    }
+    const img = g.getImageData(0, 0, W, H).data;
+    const bmp = new Uint8Array((W / 8) * H);
+    for (let y = 0; y < H; y++) {
+      for (let x = 0; x < W; x++) {
+        if (img[(y * W + x) * 4] > 105) {
+          bmp[y * (W / 8) + (x >> 3)] |= (0x80 >> (x & 7));
+        }
+      }
+    }
+    return bmp;
+  }
+
   function sendTextMsg(target, text, xp) {
-    if (!client || !client.connected) { alert("Connect HiveMQ Cloud in ⚙️ Setup first!"); return; }
-    const clean = text.toUpperCase().replace(/[^\x20-\x5F]/g, " ").trim().slice(0, 62);
-    if (!clean) return;
+    if (!client || !client.connected) { alert("Connect Cloud in ⚙️ Setup first!"); return; }
+    const trimmed = text.trim();
+    if (!trimmed) return;
     const mid = (Date.now() ^ Math.floor(Math.random() * 0xFFFF)) >>> 0 || 1;
     lastSentMsgId = mid;
-    const pkt = new Uint8Array(84);
-    pkt[0] = PKT_MAGIC0; pkt[1] = PKT_MAGIC1; pkt[2] = PKT_DAD_MSG;
-    pkt[3] = target;
-    pkt[4] = xp & 0xFF;
-    pkt[5] = mid & 0xFF; pkt[6] = (mid >> 8) & 0xFF; pkt[7] = (mid >> 16) & 0xFF; pkt[8] = (mid >> 24) & 0xFF;
-    pkt[9] = MY_ROLE;
-    writeAscii(pkt, 10, MY_NAME, 10);
-    writeAscii(pkt, 20, clean, 63);
-    client.publish(topic("evt"), pkt);
+
+    const isPureAscii = /^[\x20-\x7E]+$/.test(trimmed);
+    if (isPureAscii) {
+      const clean = trimmed.toUpperCase().slice(0, 62);
+      const pkt = new Uint8Array(84);
+      pkt[0] = PKT_MAGIC0; pkt[1] = PKT_MAGIC1; pkt[2] = PKT_DAD_MSG;
+      pkt[3] = target; pkt[4] = xp & 0xFF;
+      pkt[5] = mid & 0xFF; pkt[6] = (mid >> 8) & 0xFF; pkt[7] = (mid >> 16) & 0xFF; pkt[8] = (mid >> 24) & 0xFF;
+      pkt[9] = MY_ROLE;
+      writeAscii(pkt, 10, MY_NAME, 10);
+      writeAscii(pkt, 20, clean, 63);
+      client.publish(topic("evt"), pkt);
+    } else {
+      const bmp = renderTextToBitmap(trimmed.slice(0, 36));
+      const pkt = new Uint8Array(20 + bmp.length);
+      pkt[0] = PKT_MAGIC0; pkt[1] = PKT_MAGIC1; pkt[2] = PKT_DAD_BMP;
+      pkt[3] = target; pkt[4] = xp & 0xFF;
+      pkt[5] = mid & 0xFF; pkt[6] = (mid >> 8) & 0xFF; pkt[7] = (mid >> 16) & 0xFF; pkt[8] = (mid >> 24) & 0xFF;
+      pkt[9] = MY_ROLE;
+      writeAscii(pkt, 10, MY_NAME, 10);
+      pkt.set(bmp, 20);
+      client.publish(topic("evt"), pkt);
+    }
 
     $("ackRow").style.display = "flex";
     $("ackEthan").classList.remove("on"); $("ackEthan").textContent = "ETHAN ...";
     $("ackEvan").classList.remove("on");  $("ackEvan").textContent = "EVAN ...";
-    addFeedItem("SENT TO " + (target === 255 ? "ALL" : target === 1 ? "ETHAN" : "EVAN"), clean + (xp ? ` (+${xp} XP)` : ""));
+    addFeedItem("SENT TO " + (target === 255 ? "ALL" : target === 1 ? "ETHAN" : "EVAN"), trimmed + (xp ? ` (+${xp} XP)` : ""));
   }
 
   function sendAck(msgId) {
