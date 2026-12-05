@@ -275,8 +275,8 @@
 
   function updatePeerPills() {
     const now = Date.now();
-    $("pillEthan").classList.toggle("on", now - peers[1] < 20000);
-    $("pillEvan").classList.toggle("on", now - peers[2] < 20000);
+    $("pillEthan").classList.toggle("on", now - peers[1] < 35000);
+    $("pillEvan").classList.toggle("on", now - peers[2] < 35000);
   }
   setInterval(updatePeerPills, 2000);
 
@@ -426,7 +426,7 @@
       st.name = name;
       st.chunks.push(s16);
       clearTimeout(st.timer);
-      st.timer = setTimeout(() => finalizeRxVoice(sr), 550);
+      st.timer = setTimeout(() => finalizeRxVoice(sr), 850);
     }
   }
 
@@ -477,6 +477,7 @@
     recSource = ctx.createMediaStreamSource(mediaStream);
     recProc = ctx.createScriptProcessor(2048, 1, 1);
     recProc.onaudioprocess = (ev) => {
+      ev.outputBuffer.getChannelData(0).fill(0);
       if (!recording) return;
       const inp = ev.inputBuffer.getChannelData(0);
       const copy = new Float32Array(inp.length);
@@ -558,23 +559,23 @@
     $("pttSub").textContent = `${(outLen / 16000).toFixed(1)}s HD voice`;
     $("pttHint").textContent = "Playing on Ethan & Evan's screens...";
 
-    const nPkts = Math.ceil(outLen / 320);
-    const pkt = new Uint8Array(12 + 640);
-    pkt[0] = PKT_MAGIC0; pkt[1] = PKT_MAGIC1; pkt[2] = PKT_VOICE;
-    pkt[3] = MY_ROLE;
-    writeAscii(pkt, 4, MY_NAME, 8);
-    const dv = new DataView(pkt.buffer);
+    // Stream 250ms (4000-sample / 8012-byte) PKT_VOICE chunks at 4 msg/s -> 100% delivery on EMQX!
+    const CHUNK = 4000;
+    const nPkts = Math.ceil(outLen / CHUNK);
     const voxTopic = topic("vox");
-
     const t0 = performance.now();
     for (let p = 0; p < nPkts; p++) {
       if (!client || !client.connected) break;
-      const base = p * 320;
-      for (let i = 0; i < 320; i++) {
-        dv.setInt16(12 + i * 2, (base + i < outLen) ? pcm16[base + i] : 0, true);
-      }
-      client.publish(voxTopic, new Uint8Array(pkt));
-      const nextT = t0 + (p + 1) * 19.6;
+      const base = p * CHUNK;
+      const count = Math.min(CHUNK, outLen - base);
+      const pkt = new Uint8Array(12 + count * 2);
+      pkt[0] = PKT_MAGIC0; pkt[1] = PKT_MAGIC1; pkt[2] = PKT_VOICE;
+      pkt[3] = MY_ROLE;
+      writeAscii(pkt, 4, MY_NAME, 8);
+      const dv = new DataView(pkt.buffer);
+      for (let i = 0; i < count; i++) dv.setInt16(12 + i * 2, pcm16[base + i], true);
+      client.publish(voxTopic, pkt);
+      const nextT = t0 + (p + 1) * 245;
       const wait = nextT - performance.now();
       if (wait > 1) await new Promise(r => setTimeout(r, wait));
     }
