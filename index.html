@@ -1,0 +1,629 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width,initial-scale=1,maximum-scale=1,user-scalable=no,viewport-fit=cover">
+  <meta name="apple-mobile-web-app-capable" content="yes">
+  <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
+  <meta name="apple-mobile-web-app-title" content="FamilyTalk">
+  <meta name="theme-color" content="#0b1020">
+  <link rel="manifest" href="manifest.json">
+  <link rel="apple-touch-icon" href="icon.svg">
+  <title>Family Walkie-Talkie (DAD)</title>
+  <script src="https://unpkg.com/mqtt@5.10.3/dist/mqtt.min.js"></script>
+  <style>
+    :root {
+      --bg: #0b1020; --card: #151e36; --line: #28365c; --txt: #eef2ff; --sub: #8fa2cc;
+      --gold: #ffd13b; --green: #2fd680; --red: #ef3b4f; --blue: #3b82f6;
+    }
+    * { box-sizing: border-box; -webkit-tap-highlight-color: transparent; }
+    body {
+      margin: 0; font-family: -apple-system, BlinkMacSystemFont, "SF Pro Text", sans-serif;
+      background: var(--bg); color: var(--txt);
+      padding: calc(env(safe-area-inset-top) + 12px) 14px calc(env(safe-area-inset-bottom) + 24px);
+      max-width: 520px; margin-left: auto; margin-right: auto;
+    }
+    .top { display: flex; align-items: center; justify-content: space-between; margin-bottom: 12px; }
+    .brand { font-size: 19px; font-weight: 800; color: var(--gold); letter-spacing: .2px; }
+    .icon-btn {
+      background: var(--card); border: 1px solid var(--line); color: var(--txt);
+      border-radius: 12px; padding: 8px 12px; font-size: 14px; font-weight: 600; cursor: pointer;
+    }
+    .pills { display: flex; gap: 8px; flex-wrap: wrap; margin-bottom: 12px; }
+    .pill {
+      display: inline-flex; align-items: center; gap: 6px; padding: 6px 11px; border-radius: 99px;
+      background: var(--card); border: 1px solid var(--line); font-size: 13px; font-weight: 600; color: var(--sub);
+    }
+    .dot { width: 8px; height: 8px; border-radius: 50%; background: #4a5778; }
+    .pill.on { color: #d5ffea; border-color: #216e47; background: #123326; }
+    .pill.on .dot { background: var(--green); box-shadow: 0 0 8px var(--green); }
+    .card {
+      background: var(--card); border: 1px solid var(--line); border-radius: 18px;
+      padding: 14px; margin-bottom: 12px;
+    }
+    .card-title { font-size: 13px; font-weight: 700; color: var(--sub); text-transform: uppercase; letter-spacing: .6px; margin: 0 0 10px; }
+
+    /* Big Walkie-Talkie Button */
+    .ptt-wrap { display: flex; flex-direction: column; align-items: center; padding: 6px 0 4px; }
+    .ptt-btn {
+      width: 176px; height: 176px; border-radius: 50%; border: 4px solid #48e69a;
+      background: radial-gradient(circle at 35% 30%, #249c62, #125838);
+      color: #fff; font-size: 19px; font-weight: 800; cursor: pointer;
+      display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 6px;
+      box-shadow: 0 10px 30px rgba(47, 214, 128, .25); transition: transform .12s, box-shadow .12s;
+      user-select: none; -webkit-user-select: none;
+    }
+    .ptt-btn:active { transform: scale(.96); }
+    .ptt-btn.rec {
+      border-color: var(--gold);
+      background: radial-gradient(circle at 35% 30%, #f03e52, #9b1627);
+      box-shadow: 0 0 0 10px rgba(239, 59, 79, .22), 0 12px 32px rgba(239, 59, 79, .45);
+    }
+    .ptt-btn.sending {
+      border-color: #93c5fd;
+      background: radial-gradient(circle at 35% 30%, #3b82f6, #1d4ed8);
+      box-shadow: 0 10px 28px rgba(59, 130, 246, .35);
+    }
+    .ptt-sub { font-size: 12px; font-weight: 600; opacity: .9; }
+    .meter { width: 100%; height: 8px; background: #0d1428; border-radius: 99px; overflow: hidden; margin-top: 14px; }
+    .meter-fill { height: 100%; width: 0%; background: linear-gradient(90deg, var(--green), var(--gold), var(--red)); transition: width .06s; }
+    .ptt-hint { font-size: 12px; color: var(--sub); margin-top: 8px; text-align: center; }
+
+    /* Voice & Text Inbox */
+    .feed { display: flex; flex-direction: column; gap: 8px; max-height: 240px; overflow-y: auto; }
+    .item {
+      display: flex; align-items: center; justify-content: space-between; gap: 10px;
+      background: #0e1529; border: 1px solid #223052; border-radius: 12px; padding: 10px 12px;
+    }
+    .item-meta { font-size: 12px; color: var(--gold); font-weight: 700; }
+    .item-body { font-size: 14px; margin-top: 2px; word-break: break-word; }
+    .play-btn, .ack-btn {
+      border: none; border-radius: 10px; padding: 8px 13px; font-weight: 700; font-size: 13px; cursor: pointer; flex-shrink: 0;
+    }
+    .play-btn { background: var(--blue); color: #fff; }
+    .ack-btn { background: var(--green); color: #072013; }
+
+    /* Text Composer */
+    .row { display: flex; gap: 8px; margin-bottom: 8px; }
+    select, input {
+      width: 100%; padding: 11px 12px; border-radius: 11px; border: 1px solid var(--line);
+      background: #0e1529; color: var(--txt); font-size: 15px; outline: none;
+    }
+    .send-btn {
+      width: 100%; padding: 12px; border: none; border-radius: 12px;
+      background: var(--gold); color: #111; font-size: 15px; font-weight: 800; cursor: pointer;
+    }
+    .quick { display: grid; grid-template-columns: 1fr 1fr; gap: 8px; margin-top: 8px; }
+    .qbtn {
+      padding: 9px 8px; border-radius: 10px; border: 1px solid var(--line);
+      background: #1d2948; color: var(--txt); font-size: 12px; font-weight: 700; cursor: pointer;
+    }
+    .ack-row { display: flex; gap: 8px; margin-top: 8px; font-size: 12px; color: var(--sub); align-items: center; }
+
+    /* Modal */
+    .modal {
+      position: fixed; inset: 0; background: rgba(6, 9, 18, .82); display: none;
+      align-items: center; justify-content: center; padding: 18px; z-index: 50;
+    }
+    .modal.open { display: flex; }
+    .modal-box {
+      width: 100%; max-width: 440px; background: var(--card); border: 1px solid var(--line);
+      border-radius: 20px; padding: 18px;
+    }
+    .modal-box label { display: block; font-size: 12px; color: var(--sub); margin: 10px 0 4px; font-weight: 600; }
+    .empty { font-size: 13px; color: var(--sub); text-align: center; padding: 12px 0; }
+  </style>
+</head>
+<body>
+  <div class="top">
+    <div class="brand">⚡ FamilyTalk (DAD)</div>
+    <div style="display:flex;gap:8px">
+      <button class="icon-btn" id="btnAudio">🔊 Sound</button>
+      <button class="icon-btn" id="btnCfg">⚙️ Setup</button>
+    </div>
+  </div>
+
+  <div class="pills">
+    <span class="pill" id="pillCloud"><span class="dot"></span><span id="txtCloud">Cloud: Disconnected</span></span>
+    <span class="pill" id="pillEthan"><span class="dot"></span>ETHAN</span>
+    <span class="pill" id="pillEvan"><span class="dot"></span>EVAN</span>
+  </div>
+
+  <!-- Walkie-Talkie Card -->
+  <div class="card">
+    <div class="card-title">HD Walkie-Talkie → Ethan &amp; Evan</div>
+    <div class="ptt-wrap">
+      <button class="ptt-btn" id="btnPtt">
+        <span style="font-size:34px" id="pttIcon">🎙️</span>
+        <span id="pttLabel">TAP TO TALK</span>
+        <span class="ptt-sub" id="pttSub">Max 15s · Crystal HD</span>
+      </button>
+      <div class="meter"><div class="meter-fill" id="meterFill"></div></div>
+      <div class="ptt-hint" id="pttHint">Tap once to record, tap again to send immediately.</div>
+    </div>
+  </div>
+
+  <!-- Incoming Voice & Messages Inbox -->
+  <div class="card">
+    <div class="card-title">Inbox (Voice &amp; Messages from Kids)</div>
+    <div class="feed" id="feed">
+      <div class="empty">Waiting for Ethan or Evan...</div>
+    </div>
+  </div>
+
+  <!-- Text & XP Reward Composer -->
+  <div class="card">
+    <div class="card-title">Send Text to ESP32 Screens (ASCII / English)</div>
+    <div class="row">
+      <select id="selTarget" style="flex:1.1">
+        <option value="255">ALL (Ethan + Evan)</option>
+        <option value="1">ETHAN (13yo)</option>
+        <option value="2">EVAN (10yo)</option>
+      </select>
+      <select id="selXp" style="flex:0.9">
+        <option value="0">No XP</option>
+        <option value="15">+15 XP</option>
+        <option value="20" selected>+20 XP Treat</option>
+        <option value="50">+50 XP Quest</option>
+      </select>
+    </div>
+    <div class="row">
+      <input id="inpText" maxlength="60" placeholder="e.g. HOMEWORK DONE? MISS YOU!">
+    </div>
+    <button class="send-btn" id="btnSendText">Send to Screens</button>
+    <div class="quick">
+      <button class="qbtn" data-t="HI BOYS! STUDY HARD!" data-x="15">Hi Boys (+15)</button>
+      <button class="qbtn" data-t="HOMEWORK DONE YET?" data-x="20">Homework? (+20)</button>
+      <button class="qbtn" data-t="ON MY WAY HOME!" data-x="15">Heading Home</button>
+      <button class="qbtn" data-t="GREAT JOB! +30 XP!" data-x="30">Great Job (+30)</button>
+    </div>
+    <div class="ack-row" id="ackRow" style="display:none">
+      <span>Read:</span>
+      <span class="pill" id="ackEthan" style="padding:3px 9px;font-size:11px">ETHAN ...</span>
+      <span class="pill" id="ackEvan" style="padding:3px 9px;font-size:11px">EVAN ...</span>
+    </div>
+  </div>
+
+  <!-- Cloud MQTT Setup Modal -->
+  <div class="modal" id="cfgModal">
+    <div class="modal-box">
+      <div style="display:flex;justify-content:space-between;align-items:center">
+        <strong style="font-size:17px;color:var(--gold)">HiveMQ Cloud Setup</strong>
+        <button class="icon-btn" id="btnCloseCfg">✕</button>
+      </div>
+      <p style="font-size:12px;color:var(--sub);margin:6px 0 0">Stored strictly in your iPhone Safari localStorage (never uploaded anywhere).</p>
+      <label>Cluster Host (e.g. xxxx.s1.eu.hivemq.cloud)</label>
+      <input id="cfgHost" placeholder="xxxx.s1.eu.hivemq.cloud" autocomplete="off" autocapitalize="none">
+      <label>WebSocket TLS Port (HiveMQ default: 8884)</label>
+      <input id="cfgPort" type="number" value="8884">
+      <label>MQTT Username</label>
+      <input id="cfgUser" autocomplete="off" autocapitalize="none">
+      <label>MQTT Password</label>
+      <input id="cfgPass" type="password">
+      <label>Secret Family Room Key (must match ESP32)</label>
+      <input id="cfgRoom" value="family01" autocomplete="off" autocapitalize="none">
+      <div class="row" style="margin-top:14px;margin-bottom:0">
+        <button class="send-btn" id="btnSaveCfg">Save &amp; Connect</button>
+      </div>
+    </div>
+  </div>
+
+<script>
+(() => {
+  const PKT_MAGIC0 = 0xF5, PKT_MAGIC1 = 0xA9;
+  const PKT_HELLO = 1, PKT_DAD_MSG = 5, PKT_MSG_ACK = 6, PKT_VOICE = 7;
+  const MY_ROLE = 0, MY_NAME = "DAD";
+  const STORAGE_KEY = "familytalk_dad_cfg_v1";
+
+  let cfg = { host: "", port: 8884, user: "", pass: "", room: "family01" };
+  let client = null;
+  let audioCtx = null;
+  let lastSentMsgId = 0;
+  let peers = { 1: 0, 2: 0 };
+
+  // Recording state
+  let recording = false, sending = false;
+  let mediaStream = null, recSource = null, recProc = null;
+  let recChunks = [], recTotal = 0, recStartMs = 0, recTimer = null;
+
+  // Incoming voice assembly per sender role
+  const rxStreams = {}; // role -> { name, chunks: Int16Array[], timer }
+
+  const $ = (id) => document.getElementById(id);
+
+  function loadCfg() {
+    // Support optional local #cfg=base64url import (client-side only, never hits server)
+    if (location.hash.startsWith("#cfg=")) {
+      try {
+        const b64 = location.hash.slice(5).replace(/-/g, "+").replace(/_/g, "/");
+        const parsed = JSON.parse(atob(b64));
+        cfg = { ...cfg, ...parsed };
+        localStorage.setItem(STORAGE_KEY, JSON.stringify(cfg));
+        history.replaceState(null, "", location.pathname);
+      } catch (e) { console.warn("Bad hash cfg", e); }
+    } else {
+      try {
+        const saved = localStorage.getItem(STORAGE_KEY);
+        if (saved) cfg = { ...cfg, ...JSON.parse(saved) };
+      } catch (e) {}
+    }
+    $("cfgHost").value = cfg.host || "";
+    $("cfgPort").value = cfg.port || 8884;
+    $("cfgUser").value = cfg.user || "";
+    $("cfgPass").value = cfg.pass || "";
+    $("cfgRoom").value = cfg.room || "family01";
+  }
+
+  function ensureAudio() {
+    if (!audioCtx) {
+      const AC = window.AudioContext || window.webkitAudioContext;
+      audioCtx = new AC();
+    }
+    if (audioCtx.state === "suspended") audioCtx.resume();
+    $("btnAudio").textContent = "🔊 Ready";
+    return audioCtx;
+  }
+
+  function setCloudState(connected, text) {
+    $("pillCloud").classList.toggle("on", connected);
+    $("txtCloud").textContent = text;
+  }
+
+  function updatePeerPills() {
+    const now = Date.now();
+    $("pillEthan").classList.toggle("on", now - peers[1] < 20000);
+    $("pillEvan").classList.toggle("on", now - peers[2] < 20000);
+  }
+  setInterval(updatePeerPills, 2000);
+
+  function topic(kind) { return `fampet/${cfg.room || "family01"}/${kind}`; }
+
+  function connectMqtt() {
+    if (client) { try { client.end(true); } catch (e) {} client = null; }
+    if (!cfg.host) {
+      setCloudState(false, "Cloud: Tap ⚙️ Setup");
+      $("cfgModal").classList.add("open");
+      return;
+    }
+    setCloudState(false, "Cloud: Connecting...");
+    const url = `wss://${cfg.host}:${cfg.port || 8884}/mqtt`;
+    client = mqtt.connect(url, {
+      username: cfg.user,
+      password: cfg.pass,
+      clientId: "fampet-iphone-" + Math.random().toString(16).slice(2, 8),
+      clean: true,
+      reconnectPeriod: 3000,
+      keepalive: 30,
+    });
+    client.on("connect", () => {
+      setCloudState(true, "Cloud: Online");
+      client.subscribe(topic("evt"));
+      client.subscribe(topic("vox"));
+      sendHello();
+    });
+    client.on("reconnect", () => setCloudState(false, "Cloud: Reconnecting..."));
+    client.on("close", () => setCloudState(false, "Cloud: Offline"));
+    client.on("error", (err) => setCloudState(false, "Err: " + (err.message || "auth")));
+    client.on("message", (t, payload) => {
+      const u8 = new Uint8Array(payload.buffer, payload.byteOffset, payload.byteLength);
+      handlePacket(u8);
+    });
+  }
+
+  function writeAscii(dst, off, str, maxLen) {
+    for (let i = 0; i < maxLen; i++) {
+      dst[off + i] = i < str.length ? (str.charCodeAt(i) & 0x7F) : 0;
+    }
+  }
+
+  function readAscii(src, off, maxLen) {
+    let s = "";
+    for (let i = 0; i < maxLen; i++) {
+      const c = src[off + i];
+      if (!c) break;
+      s += String.fromCharCode(c);
+    }
+    return s;
+  }
+
+  function sendHello() {
+    if (!client || !client.connected) return;
+    const pkt = new Uint8Array(25);
+    pkt[0] = PKT_MAGIC0; pkt[1] = PKT_MAGIC1; pkt[2] = PKT_HELLO;
+    pkt[3] = MY_ROLE;
+    writeAscii(pkt, 4, MY_NAME, 11);
+    client.publish(topic("evt"), pkt);
+  }
+  setInterval(sendHello, 6000);
+
+  function sendTextMsg(target, text, xp) {
+    if (!client || !client.connected) { alert("Connect HiveMQ Cloud in ⚙️ Setup first!"); return; }
+    const clean = text.toUpperCase().replace(/[^\x20-\x5F]/g, " ").trim().slice(0, 62);
+    if (!clean) return;
+    const mid = (Date.now() ^ Math.floor(Math.random() * 0xFFFF)) >>> 0 || 1;
+    lastSentMsgId = mid;
+    const pkt = new Uint8Array(84);
+    pkt[0] = PKT_MAGIC0; pkt[1] = PKT_MAGIC1; pkt[2] = PKT_DAD_MSG;
+    pkt[3] = target;
+    pkt[4] = xp & 0xFF;
+    pkt[5] = mid & 0xFF; pkt[6] = (mid >> 8) & 0xFF; pkt[7] = (mid >> 16) & 0xFF; pkt[8] = (mid >> 24) & 0xFF;
+    pkt[9] = MY_ROLE;
+    writeAscii(pkt, 10, MY_NAME, 10);
+    writeAscii(pkt, 20, clean, 63);
+    client.publish(topic("evt"), pkt);
+
+    $("ackRow").style.display = "flex";
+    $("ackEthan").classList.remove("on"); $("ackEthan").textContent = "ETHAN ...";
+    $("ackEvan").classList.remove("on");  $("ackEvan").textContent = "EVAN ...";
+    addFeedItem("SENT TO " + (target === 255 ? "ALL" : target === 1 ? "ETHAN" : "EVAN"), clean + (xp ? ` (+${xp} XP)` : ""));
+  }
+
+  function sendAck(msgId) {
+    if (!client || !client.connected) return;
+    const pkt = new Uint8Array(8);
+    pkt[0] = PKT_MAGIC0; pkt[1] = PKT_MAGIC1; pkt[2] = PKT_MSG_ACK;
+    pkt[3] = MY_ROLE;
+    pkt[4] = msgId & 0xFF; pkt[5] = (msgId >> 8) & 0xFF; pkt[6] = (msgId >> 16) & 0xFF; pkt[7] = (msgId >> 24) & 0xFF;
+    client.publish(topic("evt"), pkt);
+  }
+
+  function addFeedItem(meta, body, actionEl = null) {
+    const feed = $("feed");
+    const empty = feed.querySelector(".empty");
+    if (empty) empty.remove();
+    const div = document.createElement("div");
+    div.className = "item";
+    const t = new Date().toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" });
+    const left = document.createElement("div");
+    left.innerHTML = `<div class="item-meta">${meta} · ${t}</div><div class="item-body"></div>`;
+    left.querySelector(".item-body").textContent = body;
+    div.appendChild(left);
+    if (actionEl) div.appendChild(actionEl);
+    feed.prepend(div);
+    while (feed.children.length > 20) feed.lastElementChild.remove();
+  }
+
+  function handlePacket(buf) {
+    if (buf.length < 4 || buf[0] !== PKT_MAGIC0 || buf[1] !== PKT_MAGIC1) return;
+    const type = buf[2];
+    if (type === PKT_HELLO && buf.length >= 25) {
+      const r = buf[3];
+      if (r === 1 || r === 2) { peers[r] = Date.now(); updatePeerPills(); }
+    } else if (type === PKT_MSG_ACK && buf.length >= 8) {
+      const who = buf[3];
+      const mid = (buf[4] | (buf[5] << 8) | (buf[6] << 16) | (buf[7] << 24)) >>> 0;
+      if (mid === lastSentMsgId) {
+        if (who === 1) { $("ackEthan").classList.add("on"); $("ackEthan").textContent = "ETHAN OK!"; }
+        if (who === 2) { $("ackEvan").classList.add("on");  $("ackEvan").textContent = "EVAN OK!"; }
+      }
+    } else if (type === PKT_DAD_MSG && buf.length >= 84) {
+      const senderRole = buf[9];
+      if (senderRole === MY_ROLE) return;
+      const mid = (buf[5] | (buf[6] << 8) | (buf[7] << 16) | (buf[8] << 24)) >>> 0;
+      const sender = readAscii(buf, 10, 10) || (senderRole === 1 ? "ETHAN" : "EVAN");
+      const text = readAscii(buf, 20, 63);
+      const btn = document.createElement("button");
+      btn.className = "ack-btn"; btn.textContent = "OK!";
+      btn.onclick = () => { sendAck(mid); btn.textContent = "Sent ✓"; btn.disabled = true; };
+      addFeedItem(`TEXT FROM ${sender}`, text, btn);
+    } else if (type === PKT_VOICE && buf.length >= 12 + 32) {
+      const sr = buf[3];
+      if (sr === MY_ROLE) return;
+      if (sr === 1 || sr === 2) { peers[sr] = Date.now(); updatePeerPills(); }
+      const name = readAscii(buf, 4, 8) || (sr === 1 ? "ETHAN" : "EVAN");
+      const nSamp = (buf.length - 12) >> 1;
+      const s16 = new Int16Array(nSamp);
+      const dv = new DataView(buf.buffer, buf.byteOffset + 12, nSamp * 2);
+      for (let i = 0; i < nSamp; i++) s16[i] = dv.getInt16(i * 2, true);
+
+      if (!rxStreams[sr]) rxStreams[sr] = { name, chunks: [], timer: null };
+      const st = rxStreams[sr];
+      st.name = name;
+      st.chunks.push(s16);
+      clearTimeout(st.timer);
+      st.timer = setTimeout(() => finalizeRxVoice(sr), 550);
+    }
+  }
+
+  function playInt16Clip(pcm16) {
+    const ctx = ensureAudio();
+    const ab = ctx.createBuffer(1, pcm16.length, 16000);
+    const ch = ab.getChannelData(0);
+    for (let i = 0; i < pcm16.length; i++) ch[i] = pcm16[i] / 32768.0;
+    const src = ctx.createBufferSource();
+    src.buffer = ab;
+    src.connect(ctx.destination);
+    src.start();
+  }
+
+  function finalizeRxVoice(sr) {
+    const st = rxStreams[sr];
+    if (!st || !st.chunks.length) return;
+    let total = 0;
+    for (const c of st.chunks) total += c.length;
+    const merged = new Int16Array(total);
+    let off = 0;
+    for (const c of st.chunks) { merged.set(c, off); off += c.length; }
+    const name = st.name;
+    delete rxStreams[sr];
+
+    const dur = (total / 16000).toFixed(1);
+    const btn = document.createElement("button");
+    btn.className = "play-btn"; btn.textContent = "▶ Play";
+    btn.onclick = () => playInt16Clip(merged);
+    addFeedItem(`🎙️ VOICE FROM ${name}`, `${dur}s HD audio clip`, btn);
+    // Auto-play immediately if user already unlocked audio!
+    try { if (audioCtx && audioCtx.state === "running") playInt16Clip(merged); } catch (e) {}
+  }
+
+  // ---- Walkie-Talkie Recording (iPhone Mic -> 16kHz Int16 LE -> Cloud MQTT) ----
+  async function startRecording() {
+    if (!client || !client.connected) { alert("Connect HiveMQ Cloud in ⚙️ Setup first!"); return; }
+    const ctx = ensureAudio();
+    try {
+      mediaStream = await navigator.mediaDevices.getUserMedia({
+        audio: { echoCancellation: true, noiseSuppression: true, autoGainControl: true, channelCount: 1 }
+      });
+    } catch (e) {
+      alert("Microphone permission needed (must open via HTTPS URL on Safari).");
+      return;
+    }
+    recChunks = []; recTotal = 0; recStartMs = Date.now(); recording = true;
+    recSource = ctx.createMediaStreamSource(mediaStream);
+    recProc = ctx.createScriptProcessor(2048, 1, 1);
+    recProc.onaudioprocess = (ev) => {
+      if (!recording) return;
+      const inp = ev.inputBuffer.getChannelData(0);
+      const copy = new Float32Array(inp.length);
+      let pk = 0;
+      for (let i = 0; i < inp.length; i++) {
+        copy[i] = inp[i];
+        const a = Math.abs(inp[i]);
+        if (a > pk) pk = a;
+      }
+      recChunks.push(copy);
+      recTotal += copy.length;
+      $("meterFill").style.width = Math.min(100, Math.round(pk * 180)) + "%";
+      if (Date.now() - recStartMs >= 15000) stopAndSendRecording();
+    };
+    recSource.connect(recProc);
+    recProc.connect(ctx.destination);
+
+    $("btnPtt").classList.add("rec");
+    $("pttIcon").textContent = "⏹️";
+    $("pttLabel").textContent = "TAP TO SEND";
+    $("pttHint").textContent = "Recording... tap again when done speaking.";
+    recTimer = setInterval(() => {
+      const s = ((Date.now() - recStartMs) / 1000).toFixed(1);
+      $("pttSub").textContent = `${s}s / 15.0s`;
+    }, 100);
+  }
+
+  async function stopAndSendRecording() {
+    if (!recording) return;
+    recording = false;
+    clearInterval(recTimer);
+    if (recProc) { recProc.disconnect(); recProc = null; }
+    if (recSource) { recSource.disconnect(); recSource = null; }
+    if (mediaStream) { mediaStream.getTracks().forEach(t => t.stop()); mediaStream = null; }
+    $("meterFill").style.width = "0%";
+
+    const inRate = audioCtx ? audioCtx.sampleRate : 48000;
+    const flat = new Float32Array(recTotal);
+    let off = 0;
+    for (const c of recChunks) { flat.set(c, off); off += c.length; }
+    recChunks = [];
+
+    // Downsample cleanly to exact 16,000 Hz (boxcar average anti-aliasing!)
+    const ratio = inRate / 16000;
+    const outLen = Math.floor(flat.length / ratio);
+    if (outLen < 1600) {
+      resetPttUi("Too short — hold/speak at least 0.5s.");
+      return;
+    }
+    const f16 = new Float32Array(outLen);
+    let peak = 1e-4;
+    for (let i = 0; i < outLen; i++) {
+      const s0 = Math.floor(i * ratio);
+      const s1 = Math.min(flat.length, Math.max(s0 + 1, Math.floor((i + 1) * ratio)));
+      let sum = 0;
+      for (let j = s0; j < s1; j++) sum += flat[j];
+      const v = sum / (s1 - s0);
+      f16[i] = v;
+      if (Math.abs(v) > peak) peak = Math.abs(v);
+    }
+    // Single-pass normalize to ~22000/32768 + 15ms soft fade-in/out
+    const gain = Math.min(8.0, 0.72 / peak);
+    const fade = Math.min(240, outLen >> 2);
+    const pcm16 = new Int16Array(outLen);
+    for (let i = 0; i < outLen; i++) {
+      let env = 1.0;
+      if (i < fade) env = i / fade;
+      else if (i > outLen - fade) env = (outLen - i) / fade;
+      const s = Math.max(-28000, Math.min(28000, Math.round(f16[i] * gain * env * 32767)));
+      pcm16[i] = s;
+    }
+
+    // Stream 320-sample (640-byte) PKT_VOICE packets paced at 20ms to ESP32 boards!
+    sending = true;
+    $("btnPtt").classList.remove("rec");
+    $("btnPtt").classList.add("sending");
+    $("pttIcon").textContent = "📡";
+    $("pttLabel").textContent = "SENDING...";
+    $("pttSub").textContent = `${(outLen / 16000).toFixed(1)}s HD voice`;
+    $("pttHint").textContent = "Playing on Ethan & Evan's screens...";
+
+    const nPkts = Math.ceil(outLen / 320);
+    const pkt = new Uint8Array(12 + 640);
+    pkt[0] = PKT_MAGIC0; pkt[1] = PKT_MAGIC1; pkt[2] = PKT_VOICE;
+    pkt[3] = MY_ROLE;
+    writeAscii(pkt, 4, MY_NAME, 8);
+    const dv = new DataView(pkt.buffer);
+    const voxTopic = topic("vox");
+
+    const t0 = performance.now();
+    for (let p = 0; p < nPkts; p++) {
+      if (!client || !client.connected) break;
+      const base = p * 320;
+      for (let i = 0; i < 320; i++) {
+        dv.setInt16(12 + i * 2, (base + i < outLen) ? pcm16[base + i] : 0, true);
+      }
+      client.publish(voxTopic, new Uint8Array(pkt));
+      const nextT = t0 + (p + 1) * 19.6;
+      const wait = nextT - performance.now();
+      if (wait > 1) await new Promise(r => setTimeout(r, wait));
+    }
+    sending = false;
+    addFeedItem("🎙️ SENT VOICE TO KIDS", `${(outLen / 16000).toFixed(1)}s HD clip`);
+    resetPttUi("Voice sent! Tap to talk again.");
+  }
+
+  function resetPttUi(hint) {
+    $("btnPtt").classList.remove("rec", "sending");
+    $("pttIcon").textContent = "🎙️";
+    $("pttLabel").textContent = "TAP TO TALK";
+    $("pttSub").textContent = "Max 15s · Crystal HD";
+    $("pttHint").textContent = hint;
+  }
+
+  // ---- Wire Events ----
+  $("btnPtt").onclick = () => {
+    ensureAudio();
+    if (sending) return;
+    if (recording) stopAndSendRecording();
+    else startRecording();
+  };
+  $("btnAudio").onclick = () => ensureAudio();
+  $("btnCfg").onclick = () => $("cfgModal").classList.add("open");
+  $("btnCloseCfg").onclick = () => $("cfgModal").classList.remove("open");
+  $("btnSaveCfg").onclick = () => {
+    cfg = {
+      host: $("cfgHost").value.trim(),
+      port: parseInt($("cfgPort").value, 10) || 8884,
+      user: $("cfgUser").value.trim(),
+      pass: $("cfgPass").value,
+      room: $("cfgRoom").value.trim() || "family01",
+    };
+    localStorage.setItem(STORAGE_KEY, JSON.stringify(cfg));
+    $("cfgModal").classList.remove("open");
+    connectMqtt();
+  };
+  $("btnSendText").onclick = () => {
+    ensureAudio();
+    const inp = $("inpText");
+    sendTextMsg(parseInt($("selTarget").value, 10), inp.value, parseInt($("selXp").value, 10));
+    inp.value = "";
+  };
+  document.querySelectorAll(".qbtn").forEach(b => {
+    b.onclick = () => {
+      ensureAudio();
+      sendTextMsg(parseInt($("selTarget").value, 10), b.dataset.t, parseInt(b.dataset.x, 10));
+    };
+  });
+
+  loadCfg();
+  connectMqtt();
+})();
+</script>
+</body>
+</html>
