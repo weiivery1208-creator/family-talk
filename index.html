@@ -294,8 +294,8 @@
 
   function updatePeerPills() {
     const now = Date.now();
-    $("pillEthan").classList.toggle("on", now - peers[1] < 35000);
-    $("pillEvan").classList.toggle("on", now - peers[2] < 35000);
+    $("pillEthan").classList.toggle("on", now - peers[1] < 45000);
+    $("pillEvan").classList.toggle("on", now - peers[2] < 45000);
   }
   setInterval(updatePeerPills, 2000);
 
@@ -463,6 +463,7 @@
       if (r === 1 || r === 2) { peers[r] = Date.now(); updatePeerPills(); }
     } else if (type === PKT_MSG_ACK && buf.length >= 8) {
       const who = buf[3];
+      if (who === 1 || who === 2) { peers[who] = Date.now(); updatePeerPills(); }
       const mid = (buf[4] | (buf[5] << 8) | (buf[6] << 16) | (buf[7] << 24)) >>> 0;
       if (mid === lastSentMsgId) {
         if (who === 1) { $("ackEthan").classList.add("on"); $("ackEthan").textContent = "ETHAN OK!"; }
@@ -471,6 +472,7 @@
     } else if (type === PKT_DAD_MSG && buf.length >= 84) {
       const senderRole = buf[9];
       if (senderRole === MY_ROLE) return;
+      if (senderRole === 1 || senderRole === 2) { peers[senderRole] = Date.now(); updatePeerPills(); }
       const mid = (buf[5] | (buf[6] << 8) | (buf[7] << 16) | (buf[8] << 24)) >>> 0;
       const sender = readAscii(buf, 10, 10) || (senderRole === 1 ? "ETHAN" : "EVAN");
       const text = readAscii(buf, 20, 63);
