@@ -112,6 +112,21 @@
     }
     .modal-box label { display: block; font-size: 12px; color: var(--sub); margin: 10px 0 4px; font-weight: 600; }
     .empty { font-size: 13px; color: var(--sub); text-align: center; padding: 12px 0; }
+    /* Pokemon Room Canvas */
+    .pet-canvas {
+      width: 100%; height: auto; display: block; border-radius: 13px;
+      border: 1px solid #283a64; image-rendering: pixelated; cursor: pointer;
+    }
+    .pet-stats { display: flex; gap: 8px; margin-top: 8px; font-size: 12px; }
+    .pet-chip {
+      flex: 1; background: #0e1529; border: 1px solid #223052; border-radius: 10px; padding: 6px 8px;
+    }
+    .pet-chip b { color: var(--gold); }
+    .pet-btns { display: grid; grid-template-columns: repeat(4, 1fr); gap: 6px; margin-top: 8px; }
+    .pet-btns button {
+      padding: 8px 4px; border-radius: 10px; border: 1px solid var(--line);
+      background: #1d2948; color: var(--txt); font-size: 12px; font-weight: 700; cursor: pointer;
+    }
   </style>
 </head>
 <body>
@@ -127,6 +142,22 @@
     <span class="pill" id="pillCloud"><span class="dot"></span><span id="txtCloud">Cloud: Disconnected</span></span>
     <span class="pill" id="pillEthan"><span class="dot"></span>ETHAN</span>
     <span class="pill" id="pillEvan"><span class="dot"></span>EVAN</span>
+  </div>
+
+  <!-- Live Animated Pokemon Room -->
+  <div class="card">
+    <div class="card-title">⚡ Pikachu &amp; Charmander (Tap to Pet!)</div>
+    <canvas id="petCanvas" class="pet-canvas" width="360" height="122"></canvas>
+    <div class="pet-stats">
+      <div class="pet-chip" id="statP0">⚡ <b>PIKACHU</b> LV1 (0 XP)</div>
+      <div class="pet-chip" id="statP1">🔥 <b>CHARMANDER</b> LV1 (0 XP)</div>
+    </div>
+    <div class="pet-btns">
+      <button id="btnFeed">🍎 Feed</button>
+      <button id="btnBall">⚽ Play</button>
+      <button id="btnCall">📣 Call</button>
+      <button id="btnSendPet">✈️ Send</button>
+    </div>
   </div>
 
   <!-- Walkie-Talkie Card -->
@@ -211,9 +242,41 @@
 <script>
 (() => {
   const PKT_MAGIC0 = 0xF5, PKT_MAGIC1 = 0xA9;
-  const PKT_HELLO = 1, PKT_DAD_MSG = 5, PKT_MSG_ACK = 6, PKT_VOICE = 7, PKT_VOICE_ULAW = 8, PKT_DAD_BMP = 9;
+  const PKT_HELLO = 1, PKT_PET_TRANSFER = 2, PKT_PET_SYNC = 3, PKT_CALL_PETS = 4;
+  const PKT_DAD_MSG = 5, PKT_MSG_ACK = 6, PKT_VOICE = 7, PKT_VOICE_ULAW = 8, PKT_DAD_BMP = 9;
   const MY_ROLE = 0, MY_NAME = "DAD";
   const STORAGE_KEY = "familytalk_dad_cfg_v1";
+
+  // Shared Animated Pokemon State (synced live with Ethan & Evan's ESP32 boards!)
+  const pets = [
+    { name: "PIKACHU",    w: 48, h: 46, frames: 16, owner: 0, x: 70,  vx:  1.1, flip: false, hunger: 85, happy: 85, lv: 1, xp: 0, heartUntil: 0, img: new Image() },
+    { name: "CHARMANDER", w: 40, h: 42, frames: 16, owner: 0, x: 220, vx: -0.9, flip: true,  hunger: 85, happy: 85, lv: 1, xp: 0, heartUntil: 0, img: new Image() },
+  ];
+  pets[0].img.src = "pikachu_sheet.png";
+  pets[1].img.src = "charmander_sheet.png";
+  let petFood = null; // { x, y }
+  let petBall = null; // { x, y, vx, vy, until }
+  let petSendTarget = 1; // alternates 1=ETHAN, 2=EVAN
+  let petTick = 0;
+
+  function roleName(r) { return r === 0 ? "DAD" : r === 1 ? "ETHAN" : "EVAN"; }
+  function mergePet(i, h, y, lv, xp) {
+    const p = pets[i];
+    lv = Math.max(1, lv || 1);
+    if (lv > p.lv || (lv === p.lv && xp > p.xp)) {
+      p.lv = lv; p.xp = xp; p.hunger = h; p.happy = y;
+      updatePetStatText();
+    }
+  }
+  function addPetXp(p, gain) {
+    p.xp += gain;
+    while (p.xp >= 100) { p.xp -= 100; if (p.lv < 99) p.lv++; }
+    updatePetStatText();
+  }
+  function updatePetStatText() {
+    $("statP0").innerHTML = `⚡ <b>PIKA</b> LV${pets[0].lv} (${pets[0].xp}XP) · ${roleName(pets[0].owner)}`;
+    $("statP1").innerHTML = `🔥 <b>CHAR</b> LV${pets[1].lv} (${pets[1].xp}XP) · ${roleName(pets[1].owner)}`;
+  }
 
   function ulawEncode(sample) {
     const sign = sample < 0 ? 0x80 : 0x00;
@@ -321,6 +384,7 @@
     client = mqtt.connect(url, opts);
     client.on("connect", () => {
       setCloudState(true, "Cloud: Online");
+      client.subscribe(topic("state"));
       client.subscribe(topic("evt"));
       client.subscribe(topic("vox"));
       sendHello();
@@ -356,6 +420,37 @@
     pkt[0] = PKT_MAGIC0; pkt[1] = PKT_MAGIC1; pkt[2] = PKT_HELLO;
     pkt[3] = MY_ROLE;
     writeAscii(pkt, 4, MY_NAME, 11);
+    pkt[15] = pets[0].owner; pkt[16] = pets[1].owner;
+    pkt[17] = pets[0].hunger; pkt[18] = pets[0].happy; pkt[19] = pets[0].lv; pkt[20] = pets[0].xp & 0xFF;
+    pkt[21] = pets[1].hunger; pkt[22] = pets[1].happy; pkt[23] = pets[1].lv; pkt[24] = pets[1].xp & 0xFF;
+    client.publish(topic("evt"), pkt);
+  }
+  function sendPetSync(i) {
+    if (!client || !client.connected) return;
+    const p = pets[i];
+    const pkt = new Uint8Array(11);
+    pkt[0] = PKT_MAGIC0; pkt[1] = PKT_MAGIC1; pkt[2] = PKT_PET_SYNC;
+    pkt[3] = i; pkt[4] = p.owner; pkt[5] = p.hunger; pkt[6] = p.happy; pkt[7] = p.lv;
+    pkt[8] = p.xp & 0xFF; pkt[9] = (p.xp >> 8) & 0xFF; pkt[10] = MY_ROLE;
+    client.publish(topic("evt"), pkt);
+  }
+  function sendPetTransfer(i, targetRole) {
+    pets[i].owner = targetRole;
+    updatePetStatText();
+    if (!client || !client.connected) return;
+    const p = pets[i];
+    const pkt = new Uint8Array(11);
+    pkt[0] = PKT_MAGIC0; pkt[1] = PKT_MAGIC1; pkt[2] = PKT_PET_TRANSFER;
+    pkt[3] = i; pkt[4] = targetRole; pkt[5] = p.hunger; pkt[6] = p.happy; pkt[7] = p.lv;
+    pkt[8] = p.xp & 0xFF; pkt[9] = (p.xp >> 8) & 0xFF; pkt[10] = MY_ROLE;
+    client.publish(topic("evt"), pkt);
+  }
+  function sendCallPets() {
+    pets[0].owner = MY_ROLE; pets[1].owner = MY_ROLE;
+    pets[0].heartUntil = Date.now() + 2000; pets[1].heartUntil = Date.now() + 2000;
+    updatePetStatText();
+    if (!client || !client.connected) return;
+    const pkt = new Uint8Array([PKT_MAGIC0, PKT_MAGIC1, PKT_CALL_PETS, MY_ROLE]);
     client.publish(topic("evt"), pkt);
   }
   setInterval(sendHello, 6000);
@@ -458,9 +553,37 @@
   function handlePacket(buf) {
     if (buf.length < 4 || buf[0] !== PKT_MAGIC0 || buf[1] !== PKT_MAGIC1) return;
     const type = buf[2];
-    if (type === PKT_HELLO && buf.length >= 25) {
+    if (type === 0x53 && buf.length >= 14) {
+      mergePet(0, buf[3], buf[4], buf[5], buf[6] | (buf[7] << 8));
+      mergePet(1, buf[8], buf[9], buf[10], buf[11] | (buf[12] << 8));
+    } else if (type === PKT_HELLO && buf.length >= 25) {
       const r = buf[3];
       if (r === 1 || r === 2) { peers[r] = Date.now(); updatePeerPills(); }
+      mergePet(0, buf[17], buf[18], buf[19], buf[20]);
+      mergePet(1, buf[21], buf[22], buf[23], buf[24]);
+    } else if (type === PKT_PET_TRANSFER && buf.length >= 11 && buf[10] !== MY_ROLE) {
+      const pid = buf[3], tgt = buf[4];
+      if (pid < 2 && tgt < 3) {
+        pets[pid].owner = tgt;
+        mergePet(pid, buf[5], buf[6], buf[7], buf[8] | (buf[9] << 8));
+        if (tgt === MY_ROLE) { pets[pid].x = 18; pets[pid].heartUntil = Date.now() + 2400; }
+        updatePetStatText();
+      }
+    } else if (type === PKT_PET_SYNC && buf.length >= 11 && buf[10] !== MY_ROLE) {
+      const pid = buf[3];
+      if (pid < 2) {
+        pets[pid].owner = buf[4];
+        mergePet(pid, buf[5], buf[6], buf[7], buf[8] | (buf[9] << 8));
+        pets[pid].heartUntil = Date.now() + 1800;
+        updatePetStatText();
+      }
+    } else if (type === PKT_CALL_PETS && buf[3] !== MY_ROLE) {
+      const caller = buf[3];
+      if (caller < 3) {
+        if (pets[0].owner === MY_ROLE) pets[0].owner = caller;
+        if (pets[1].owner === MY_ROLE) pets[1].owner = caller;
+        updatePetStatText();
+      }
     } else if (type === PKT_MSG_ACK && buf.length >= 8) {
       const who = buf[3];
       if (who === 1 || who === 2) { peers[who] = Date.now(); updatePeerPills(); }
@@ -703,6 +826,129 @@
       sendTextMsg(parseInt($("selTarget").value, 10), b.dataset.t, parseInt(b.dataset.x, 10));
     };
   });
+
+  // ---- Animated Pikachu & Charmander Canvas Loop (16-frame sprites!) ----
+  const petCv = $("petCanvas");
+  const pctx = petCv.getContext("2d");
+  pctx.imageSmoothingEnabled = false;
+
+  function drawPetRoom() {
+    petTick++;
+    const W = petCv.width, H = petCv.height, now = Date.now();
+    // Cozy night-meadow backdrop
+    const grad = pctx.createLinearGradient(0, 0, 0, H);
+    grad.addColorStop(0, "#101b3a"); grad.addColorStop(0.68, "#1b2e5e");
+    grad.addColorStop(0.68, "#1f6b43"); grad.addColorStop(1, "#14482c");
+    pctx.fillStyle = grad; pctx.fillRect(0, 0, W, H);
+    // Twinkling stars & moon
+    pctx.fillStyle = "#ffe57f";
+    pctx.beginPath(); pctx.arc(322, 22, 10, 0, Math.PI * 2); pctx.fill();
+    pctx.fillStyle = "#101b3a";
+    pctx.beginPath(); pctx.arc(327, 19, 8, 0, Math.PI * 2); pctx.fill();
+    pctx.fillStyle = "rgba(255,255,220,0.7)";
+    [[34,16],[88,28],[150,14],[215,24],[268,15]].forEach(([sx,sy], k) => {
+      if ((petTick + k * 7) % 30 > 5) pctx.fillRect(sx, sy, 2, 2);
+    });
+    // Grass highlight strip
+    pctx.fillStyle = "#2d8f59"; pctx.fillRect(0, 82, W, 4);
+
+    // Ball physics
+    if (petBall) {
+      if (now > petBall.until) petBall = null;
+      else {
+        petBall.x += petBall.vx; petBall.y += petBall.vy; petBall.vy += 0.35;
+        if (petBall.x < 10) { petBall.x = 10; petBall.vx = Math.abs(petBall.vx); }
+        if (petBall.x > W - 10) { petBall.x = W - 10; petBall.vx = -Math.abs(petBall.vx); }
+        if (petBall.y > 106) { petBall.y = 106; petBall.vy = -Math.abs(petBall.vy) * 0.78; }
+        pctx.fillStyle = "#ff5c77"; pctx.beginPath(); pctx.arc(petBall.x, petBall.y, 7, 0, Math.PI * 2); pctx.fill();
+        pctx.fillStyle = "#fff"; pctx.beginPath(); pctx.arc(petBall.x - 2, petBall.y - 2, 2, 0, Math.PI * 2); pctx.fill();
+      }
+    }
+    // Food apple
+    if (petFood) {
+      pctx.fillStyle = "#ff4455"; pctx.beginPath(); pctx.arc(petFood.x, petFood.y, 7, 0, Math.PI * 2); pctx.fill();
+      pctx.fillStyle = "#5ee06e"; pctx.fillRect(petFood.x - 1, petFood.y - 10, 4, 4);
+    }
+
+    // Update & draw Pikachu + Charmander (always visible on iPhone; badge shows if visiting Ethan/Evan!)
+    for (let i = 0; i < 2; i++) {
+      const p = pets[i];
+      if (petFood) {
+        const dx = petFood.x - (p.x + p.w * 0.7);
+        p.vx = dx > 0 ? 1.8 : -1.8;
+        if (Math.abs(dx) < 16) { petFood = null; p.heartUntil = now + 2000; }
+      } else if (petBall) {
+        const dx = petBall.x - (p.x + p.w * 0.7);
+        p.vx = dx > 0 ? 2.1 : -2.1;
+      } else if (petTick % 65 === i * 31) {
+        const r = Math.random();
+        p.vx = r < 0.2 ? 0 : (r < 0.6 ? 1.1 : -1.1);
+      }
+      p.x += p.vx;
+      if (p.x < 8) { p.x = 8; p.vx = Math.abs(p.vx) || 1.0; }
+      if (p.x > W - p.w * 1.4 - 8) { p.x = W - p.w * 1.4 - 8; p.vx = -Math.abs(p.vx) || -1.0; }
+      if (p.vx < -0.1) p.flip = true;
+      else if (p.vx > 0.1) p.flip = false;
+
+      const scale = 1.4;
+      const dw = Math.round(p.w * scale), dh = Math.round(p.h * scale);
+      const bob = Math.abs(p.vx) > 0.1 ? Math.round(Math.sin(petTick * 0.5 + i) * 2) : 0;
+      const dx = Math.round(p.x), dy = 114 - dh + bob;
+      const frame = Math.floor(petTick / 2 + i * 5) % p.frames;
+
+      if (p.img.complete && p.img.naturalWidth > 0) {
+        pctx.save();
+        if (p.owner !== MY_ROLE) pctx.globalAlpha = 0.82;
+        if (p.flip) {
+          pctx.translate(dx + dw, dy);
+          pctx.scale(-1, 1);
+          pctx.drawImage(p.img, frame * p.w, 0, p.w, p.h, 0, 0, dw, dh);
+        } else {
+          pctx.drawImage(p.img, frame * p.w, 0, p.w, p.h, dx, dy, dw, dh);
+        }
+        pctx.restore();
+      }
+      if (p.owner !== MY_ROLE) {
+        pctx.fillStyle = "rgba(11,16,32,0.75)";
+        pctx.fillRect(dx + 6, dy - 14, 52, 13);
+        pctx.fillStyle = "#93c5fd"; pctx.font = "700 9px -apple-system,sans-serif";
+        pctx.fillText("@" + roleName(p.owner), dx + 10, dy - 4);
+      }
+      if (now < p.heartUntil) {
+        pctx.font = "14px sans-serif";
+        pctx.fillText("❤️", dx + dw / 2 - 7, dy - 6 - ((petTick % 12)));
+      }
+    }
+  }
+  setInterval(drawPetRoom, 75);
+
+  petCv.onclick = (e) => {
+    const rect = petCv.getBoundingClientRect();
+    const cx = (e.clientX - rect.left) * (petCv.width / rect.width);
+    const idx = Math.abs(cx - (pets[0].x + 32)) < Math.abs(cx - (pets[1].x + 28)) ? 0 : 1;
+    const p = pets[idx];
+    p.happy = Math.min(100, p.happy + 12);
+    p.heartUntil = Date.now() + 2200;
+    addPetXp(p, 8);
+    sendPetSync(idx);
+  };
+  $("btnFeed").onclick = () => {
+    petFood = { x: 80 + Math.random() * 200, y: 106 };
+    pets.forEach((p, i) => { p.hunger = Math.min(100, p.hunger + 20); p.happy = Math.min(100, p.happy + 10); p.heartUntil = Date.now() + 1800; addPetXp(p, 10); sendPetSync(i); });
+  };
+  $("btnBall").onclick = () => {
+    petBall = { x: 90 + Math.random() * 180, y: 36, vx: Math.random() < 0.5 ? 3.2 : -3.2, vy: -2.0, until: Date.now() + 5500 };
+    pets.forEach((p, i) => { p.happy = Math.min(100, p.happy + 15); p.heartUntil = Date.now() + 2000; addPetXp(p, 12); sendPetSync(i); });
+  };
+  $("btnCall").onclick = () => sendCallPets();
+  $("btnSendPet").onclick = () => {
+    const tgt = petSendTarget;
+    petSendTarget = tgt === 1 ? 2 : 1;
+    sendPetTransfer(0, tgt);
+    sendPetTransfer(1, tgt);
+    addFeedItem("✈️ PETS SENT", `Pikachu & Charmander flew to ${roleName(tgt)}!`);
+  };
+  updatePetStatText();
 
   document.addEventListener("visibilitychange", () => {
     if (!document.hidden) {
