@@ -240,7 +240,10 @@
         const parsed = JSON.parse(atob(b64));
         cfg = { ...cfg, ...parsed };
         localStorage.setItem(STORAGE_KEY, JSON.stringify(cfg));
-        history.replaceState(null, "", location.pathname);
+        // Keep #cfg= in Safari URL so "Add to Home Screen" carries the config automatically!
+        if (window.navigator.standalone || window.matchMedia("(display-mode: standalone)").matches) {
+          history.replaceState(null, "", location.pathname);
+        }
       } catch (e) { console.warn("Bad hash cfg", e); }
     } else {
       try {
