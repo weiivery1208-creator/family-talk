@@ -235,7 +235,8 @@
     // Support optional local #cfg=base64url import (client-side only, never hits server)
     if (location.hash.startsWith("#cfg=")) {
       try {
-        const b64 = location.hash.slice(5).replace(/-/g, "+").replace(/_/g, "/");
+        let b64 = location.hash.slice(5).replace(/-/g, "+").replace(/_/g, "/");
+        while (b64.length % 4) b64 += "=";
         const parsed = JSON.parse(atob(b64));
         cfg = { ...cfg, ...parsed };
         localStorage.setItem(STORAGE_KEY, JSON.stringify(cfg));
@@ -286,15 +287,16 @@
       return;
     }
     setCloudState(false, "Cloud: Connecting...");
-    const url = `wss://${cfg.host}:${cfg.port || 8884}/mqtt`;
-    client = mqtt.connect(url, {
-      username: cfg.user,
-      password: cfg.pass,
+    const url = `wss://${cfg.host}:${cfg.port || 8084}/mqtt`;
+    const opts = {
       clientId: "fampet-iphone-" + Math.random().toString(16).slice(2, 8),
       clean: true,
       reconnectPeriod: 3000,
       keepalive: 30,
-    });
+    };
+    if (cfg.user) opts.username = cfg.user;
+    if (cfg.pass) opts.password = cfg.pass;
+    client = mqtt.connect(url, opts);
     client.on("connect", () => {
       setCloudState(true, "Cloud: Online");
       client.subscribe(topic("evt"));
