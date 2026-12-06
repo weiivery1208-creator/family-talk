@@ -185,6 +185,30 @@
     </div>
   </div>
 
+  <!-- 20-Min Focus Timer Remote Control -->
+  <div class="card">
+    <div class="card-title">⏱️ 20-Min Focus Timer → Ethan &amp; Evan (With Alarm)</div>
+    <div class="row">
+      <select id="selTimerTarget" style="flex:1.1">
+        <option value="255">ALL (Ethan + Evan)</option>
+        <option value="1">ETHAN (13yo)</option>
+        <option value="2">EVAN (10yo)</option>
+      </select>
+      <select id="selTimerMin" style="flex:0.9">
+        <option value="1200" selected>20 Min</option>
+        <option value="900">15 Min</option>
+        <option value="600">10 Min</option>
+        <option value="1800">30 Min</option>
+        <option value="60">1 Min (Test)</option>
+      </select>
+    </div>
+    <div class="row" style="margin-bottom:0">
+      <button class="send-btn" id="btnTimerStart" style="flex:1.5;background:var(--green);color:#062012">▶ Start 20m</button>
+      <button class="qbtn" id="btnTimerPause" style="flex:0.75">⏸ Pause</button>
+      <button class="qbtn" id="btnTimerReset" style="flex:0.75">⏹ Reset</button>
+    </div>
+  </div>
+
   <!-- Text & XP Reward Composer -->
   <div class="card">
     <div class="card-title">Send Text to ESP32 Screens (中文 / English)</div>
@@ -246,7 +270,7 @@
 (() => {
   const PKT_MAGIC0 = 0xF5, PKT_MAGIC1 = 0xA9;
   const PKT_HELLO = 1, PKT_PET_TRANSFER = 2, PKT_PET_SYNC = 3, PKT_CALL_PETS = 4;
-  const PKT_DAD_MSG = 5, PKT_MSG_ACK = 6, PKT_VOICE = 7, PKT_VOICE_ULAW = 8, PKT_DAD_BMP = 9;
+  const PKT_DAD_MSG = 5, PKT_MSG_ACK = 6, PKT_VOICE = 7, PKT_VOICE_ULAW = 8, PKT_DAD_BMP = 9, PKT_TIMER = 10;
   const MY_ROLE = 0, MY_NAME = "DAD";
   const STORAGE_KEY = "familytalk_dad_cfg_v1";
 
@@ -1124,6 +1148,26 @@
       if (cfg.host && (!client || !client.connected)) connectMqtt();
     }
   });
+
+  function sendTimerCmd(target, action, sec) {
+    if (!client || !client.connected) { alert("Connect Cloud in ⚙️ Setup first!"); return; }
+    const pkt = new Uint8Array([
+      PKT_MAGIC0, PKT_MAGIC1, PKT_TIMER,
+      target & 0xFF, action & 0xFF,
+      sec & 0xFF, (sec >> 8) & 0xFF, MY_ROLE
+    ]);
+    client.publish(topic("evt"), pkt);
+    const who = target === 255 ? "ALL" : target === 1 ? "ETHAN" : "EVAN";
+    const lbl = action === 1 ? `Start ${Math.round(sec / 60)}m timer` : action === 2 ? "Pause timer" : "Reset 20m timer";
+    addFeedItem(`⏱️ TIMER → ${who}`, lbl);
+  }
+  $("selTimerMin").onchange = () => {
+    const m = Math.round(parseInt($("selTimerMin").value, 10) / 60);
+    $("btnTimerStart").textContent = `▶ Start ${m}m`;
+  };
+  $("btnTimerStart").onclick = () => sendTimerCmd(parseInt($("selTimerTarget").value, 10), 1, parseInt($("selTimerMin").value, 10));
+  $("btnTimerPause").onclick = () => sendTimerCmd(parseInt($("selTimerTarget").value, 10), 2, 0);
+  $("btnTimerReset").onclick = () => sendTimerCmd(parseInt($("selTimerTarget").value, 10), 3, 1200);
 
   $("btnClearInbox").onclick = () => {
     if (!confirm("Clear saved Inbox history on this iPhone?")) return;
