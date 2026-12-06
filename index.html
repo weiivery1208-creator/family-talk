@@ -185,22 +185,35 @@
     </div>
   </div>
 
-  <!-- 20-Min Focus Timer Remote Control -->
+  <!-- Focus Timer Remote Control (20m Default + 1-30m Custom) -->
   <div class="card">
-    <div class="card-title">⏱️ 20-Min Focus Timer → Ethan &amp; Evan (With Alarm)</div>
+    <div class="card-title">⏱️ Focus Timer → Ethan &amp; Evan (With Alarm)</div>
     <div class="row">
-      <select id="selTimerTarget" style="flex:1.1">
+      <select id="selTimerTarget">
         <option value="255">ALL (Ethan + Evan)</option>
         <option value="1">ETHAN (13yo)</option>
         <option value="2">EVAN (10yo)</option>
       </select>
-      <select id="selTimerMin" style="flex:0.9">
-        <option value="1200" selected>20 Min</option>
-        <option value="900">15 Min</option>
-        <option value="600">10 Min</option>
-        <option value="1800">30 Min</option>
-        <option value="60">1 Min (Test)</option>
-      </select>
+    </div>
+    <div class="row">
+      <button class="qbtn" id="btnMode20" style="flex:1;background:var(--gold);color:#111;border-color:var(--gold);font-weight:800">⭐ 預設 20 分鐘</button>
+      <button class="qbtn" id="btnModeCustom" style="flex:1">🎛️ 自訂 (1-30 分鐘)</button>
+    </div>
+    <div id="customTimerBox" style="display:none;background:#0e1528;border:1px solid var(--border);border-radius:12px;padding:10px;margin-bottom:8px">
+      <div style="display:flex;align-items:center;gap:8px;margin-bottom:8px">
+        <button class="icon-btn" id="btnMinDec" style="min-width:38px;font-size:18px;font-weight:800">−</button>
+        <input type="range" id="rngTimerMin" min="1" max="30" value="15" style="flex:1;padding:0;accent-color:var(--gold)">
+        <button class="icon-btn" id="btnMinInc" style="min-width:38px;font-size:18px;font-weight:800">+</button>
+        <span id="lblCustomMin" style="min-width:62px;text-align:right;font-weight:800;font-size:15px;color:var(--gold)">15 分鐘</span>
+      </div>
+      <div style="display:flex;gap:6px;flex-wrap:wrap">
+        <button class="qbtn tchip" data-m="1" style="flex:1;padding:6px">1m</button>
+        <button class="qbtn tchip" data-m="5" style="flex:1;padding:6px">5m</button>
+        <button class="qbtn tchip" data-m="10" style="flex:1;padding:6px">10m</button>
+        <button class="qbtn tchip" data-m="15" style="flex:1;padding:6px">15m</button>
+        <button class="qbtn tchip" data-m="25" style="flex:1;padding:6px">25m</button>
+        <button class="qbtn tchip" data-m="30" style="flex:1;padding:6px">30m</button>
+      </div>
     </div>
     <div class="row" style="margin-bottom:0">
       <button class="send-btn" id="btnTimerStart" style="flex:1.5;background:var(--green);color:#062012">▶ Start 20m</button>
@@ -1149,6 +1162,35 @@
     }
   });
 
+  let timerCustomMode = false;
+  let timerCustomMin = 15;
+  function getSelectedTimerMin() {
+    return timerCustomMode ? timerCustomMin : 20;
+  }
+  function updateTimerUI() {
+    const m = getSelectedTimerMin();
+    $("lblCustomMin").textContent = `${timerCustomMin} 分鐘`;
+    $("rngTimerMin").value = String(timerCustomMin);
+    $("btnTimerStart").textContent = `▶ Start ${m}m`;
+    $("customTimerBox").style.display = timerCustomMode ? "block" : "none";
+    const onStyle = "flex:1;background:var(--gold);color:#111;border-color:var(--gold);font-weight:800";
+    const offStyle = "flex:1";
+    $("btnMode20").style.cssText = timerCustomMode ? offStyle : onStyle;
+    $("btnModeCustom").style.cssText = timerCustomMode ? onStyle : offStyle;
+  }
+  $("btnMode20").onclick = () => { timerCustomMode = false; updateTimerUI(); };
+  $("btnModeCustom").onclick = () => { timerCustomMode = true; updateTimerUI(); };
+  $("rngTimerMin").oninput = () => {
+    timerCustomMin = Math.max(1, Math.min(30, parseInt($("rngTimerMin").value, 10) || 15));
+    timerCustomMode = true;
+    updateTimerUI();
+  };
+  $("btnMinDec").onclick = () => { timerCustomMin = Math.max(1, timerCustomMin - 1); timerCustomMode = true; updateTimerUI(); };
+  $("btnMinInc").onclick = () => { timerCustomMin = Math.min(30, timerCustomMin + 1); timerCustomMode = true; updateTimerUI(); };
+  document.querySelectorAll(".tchip").forEach(b => {
+    b.onclick = () => { timerCustomMin = parseInt(b.dataset.m, 10); timerCustomMode = true; updateTimerUI(); };
+  });
+
   function sendTimerCmd(target, action, sec) {
     if (!client || !client.connected) { alert("Connect Cloud in ⚙️ Setup first!"); return; }
     const pkt = new Uint8Array([
@@ -1158,16 +1200,14 @@
     ]);
     client.publish(topic("evt"), pkt);
     const who = target === 255 ? "ALL" : target === 1 ? "ETHAN" : "EVAN";
-    const lbl = action === 1 ? `Start ${Math.round(sec / 60)}m timer` : action === 2 ? "Pause timer" : "Reset 20m timer";
+    const mins = Math.round(sec / 60);
+    const lbl = action === 1 ? `Start ${mins}m timer` : action === 2 ? "Pause timer" : `Reset ${mins}m timer`;
     addFeedItem(`⏱️ TIMER → ${who}`, lbl);
   }
-  $("selTimerMin").onchange = () => {
-    const m = Math.round(parseInt($("selTimerMin").value, 10) / 60);
-    $("btnTimerStart").textContent = `▶ Start ${m}m`;
-  };
-  $("btnTimerStart").onclick = () => sendTimerCmd(parseInt($("selTimerTarget").value, 10), 1, parseInt($("selTimerMin").value, 10));
+  $("btnTimerStart").onclick = () => sendTimerCmd(parseInt($("selTimerTarget").value, 10), 1, getSelectedTimerMin() * 60);
   $("btnTimerPause").onclick = () => sendTimerCmd(parseInt($("selTimerTarget").value, 10), 2, 0);
-  $("btnTimerReset").onclick = () => sendTimerCmd(parseInt($("selTimerTarget").value, 10), 3, 1200);
+  $("btnTimerReset").onclick = () => sendTimerCmd(parseInt($("selTimerTarget").value, 10), 3, getSelectedTimerMin() * 60);
+  updateTimerUI();
 
   $("btnClearInbox").onclick = () => {
     if (!confirm("Clear saved Inbox history on this iPhone?")) return;
