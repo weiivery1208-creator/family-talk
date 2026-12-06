@@ -791,12 +791,17 @@
         if (who === 2) { $("ackEvan").classList.add("on");  $("ackEvan").textContent = "EVAN OK!"; }
       }
     } else if (type === PKT_DAD_MSG && buf.length >= 84) {
+      const target = buf[3];
       const senderRole = buf[9];
       if (senderRole === MY_ROLE) return;
+      if (target !== 255 && target !== MY_ROLE) return;
       if (senderRole === 1 || senderRole === 2) { peers[senderRole] = Date.now(); updatePeerPills(); }
       const mid = (buf[5] | (buf[6] << 8) | (buf[7] << 16) | (buf[8] << 24)) >>> 0;
       const sender = readAscii(buf, 10, 10) || (senderRole === 1 ? "ETHAN" : "EVAN");
-      const text = readAscii(buf, 20, 63);
+      let end = 20;
+      while (end < buf.length && buf[end] !== 0) end++;
+      const text = new TextDecoder("utf-8").decode(buf.subarray(20, end)).trim();
+      if (!text) return;
       pushArchiveItem({
         id: "txt-" + mid + "-" + senderRole,
         ts: Date.now(), kind: "text_in", senderRole, sender, msgId: mid, acked: false,
