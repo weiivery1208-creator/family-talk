@@ -163,6 +163,13 @@
   <!-- Walkie-Talkie Card -->
   <div class="card">
     <div class="card-title">HD Walkie-Talkie → Ethan &amp; Evan</div>
+    <div class="row" style="margin-bottom:10px">
+      <select id="selTalkTarget">
+        <option value="255">TO: ALL (Ethan + Evan)</option>
+        <option value="1">TO: ETHAN (13yo)</option>
+        <option value="2">TO: EVAN (10yo)</option>
+      </select>
+    </div>
     <div class="ptt-wrap">
       <button class="ptt-btn" id="btnPtt">
         <span style="font-size:34px" id="pttIcon">🎙️</span>
@@ -808,8 +815,11 @@
         meta: `TEXT FROM ${sender}`, body: text
       });
     } else if ((type === PKT_VOICE || type === PKT_VOICE_ULAW) && buf.length >= 12 + 32) {
-      const sr = buf[3];
+      const sr = buf[3] & 0x03;
+      const tcode = (buf[3] >> 4) & 0x03;
+      const tgt = tcode === 0 ? 255 : (tcode - 1);
       if (sr === MY_ROLE) return;
+      if (tgt !== 255 && tgt !== MY_ROLE) return;
       if (sr === 1 || sr === 2) { peers[sr] = Date.now(); updatePeerPills(); }
       const name = readAscii(buf, 4, 8) || (sr === 1 ? "ETHAN" : "EVAN");
       let s16;
@@ -968,6 +978,12 @@
     $("pttSub").textContent = `${(outLen / 16000).toFixed(1)}s HD voice`;
     $("pttHint").textContent = "Playing on Ethan & Evan's screens...";
 
+    const talkTgt = parseInt($("selTalkTarget").value, 10);
+    const talkTcode = talkTgt === 255 ? 0 : ((talkTgt & 0x03) + 1);
+    const talkWho = talkTgt === 255 ? "ALL" : (talkTgt === 1 ? "ETHAN" : "EVAN");
+    const roleByte = (MY_ROLE & 0x03) | (talkTcode << 4);
+    $("pttHint").textContent = `Playing on ${talkWho}...`;
+
     // Stream 200ms (3200-sample / 3212-byte) G.711 u-law HD chunks at 5 msg/s -> 100% reliable!
     const CHUNK = 3200;
     const nPkts = Math.ceil(outLen / CHUNK);
@@ -980,7 +996,7 @@
       const count = Math.min(CHUNK, outLen - base);
       const pkt = new Uint8Array(12 + count);
       pkt[0] = PKT_MAGIC0; pkt[1] = PKT_MAGIC1; pkt[2] = PKT_VOICE_ULAW;
-      pkt[3] = MY_ROLE;
+      pkt[3] = roleByte;
       writeAscii(pkt, 4, MY_NAME, 8);
       for (let i = 0; i < count; i++) pkt[12 + i] = ulawEncode(pcm16[base + i]);
       client.publish(voxTopic, pkt);
@@ -990,8 +1006,8 @@
       if (wait > 1) await new Promise(r => setTimeout(r, wait));
     }
     sending = false;
-    addFeedItem("🎙️ SENT VOICE TO KIDS", `${(outLen / 16000).toFixed(1)}s HD (${sentPkts}/${nPkts} chunks)`);
-    resetPttUi(`Sent ${sentPkts}/${nPkts} chunks ✓ Tap to talk again.`);
+    addFeedItem(`🎙️ SENT VOICE → ${talkWho}`, `${(outLen / 16000).toFixed(1)}s HD (${sentPkts}/${nPkts} chunks)`);
+    resetPttUi(`Sent to ${talkWho} (${sentPkts}/${nPkts}) ✓ Tap to talk again.`);
   }
 
   function resetPttUi(hint) {
